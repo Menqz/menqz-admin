@@ -7,6 +7,7 @@ use Illuminate\Database\Eloquent\Relations\BelongsTo;
 use Illuminate\Database\Eloquent\Relations\HasMany;
 use Illuminate\Database\Eloquent\Relations\HasOne;
 use Illuminate\Database\Eloquent\Relations\MorphMany;
+use Illuminate\Database\Eloquent\Relations\MorphOne;
 use Illuminate\Database\Eloquent\Relations\Relation;
 use Illuminate\Pagination\LengthAwarePaginator;
 use Illuminate\Support\Collection;
@@ -588,6 +589,34 @@ class Model
         })) {
             $relation = $this->model->$relationName();
 
+             if ($relation instanceof MorphOne) {
+                $direction = strtolower($this->sort['type']);
+
+                if (!in_array($direction, ['asc', 'desc'], true)) {
+                    return;
+                }
+
+                $relatedTable = $relation->getRelated()->getTable();
+                $relatedColumn = $relation->getRelated()->qualifyColumn($relationColumn);
+                $subquery = sprintf(
+                    '(select %s from %s where %s = %s and %s = ? limit 1) %s',
+                    $relatedColumn,
+                    $relatedTable,
+                    $relation->getQualifiedForeignKeyName(),
+                    $relation->getQualifiedParentKeyName(),
+                    $relation->getQualifiedMorphType(),
+                    $direction
+                );
+
+                $this->resetOrderBy();
+                $this->queries->push([
+                    'method' => 'orderByRaw',
+                    'arguments' => [$subquery, [$relation->getMorphClass()]],
+                ]);
+
+                return;
+            }
+
             $this->queries->push([
                 'method'    => 'select',
                 'arguments' => [$this->model->getTable().'.*'],
@@ -657,7 +686,24 @@ class Model
             ];
         }
 
-        throw new \Exception('Related sortable only support `HasOne` and `BelongsTo` relation.');
+        if ($relation instanceof MorphOne) {
+            return [
+                $relatedTable,
+                function ($join) use ($relation) {
+                    $join->on(
+                        $relation->getQualifiedParentKeyName(),
+                        '=',
+                        $relation->getQualifiedForeignKeyName()
+                    )->where(
+                        $relation->getQualifiedMorphType(),
+                        '=',
+                        $relation->getMorphClass()
+                    );
+                },
+            ];
+        }
+
+        throw new \Exception('Related sortable only supports HasOne, MorphOne and BelongsTo relations.');
     }
 
     /**
